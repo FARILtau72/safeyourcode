@@ -1,0 +1,28 @@
+name: Bug Report
+description: Report a crash, incorrect CLI output, or unexpected analyzer behavior in CodeSentinel.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug. Do NOT paste real API keys or secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `codesentinel ...`
+        2. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "OS, Python version, CodeSentinel version, installed external tools"
+    validations:
+      required: true

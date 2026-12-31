@@ -1,0 +1,25 @@
+version: 1
+rules:
+  - id: TS-MAINT-TSIGNORE-001
+    languages: [typescript]
+    category: maintainability
+    severity: low
+    confidence: high
+    certainty: confirmed
+    title: "Blanket @ts-ignore suppresses type safety"
+    description: "@ts-ignore disables TypeScript diagnostics on the following line even after the underlying error is resolved, hiding real regressions."
+    pattern: '@ts-ignore\b(?!\s+--)'
+    skip_comments: false
+    recommendation: "Fix the underlying type issue or use @ts-expect-error with a brief explanation so TypeScript alerts you once it is fixed."
+
+  - id: TS-BUG-ANY-CAST-001
+    languages: [typescript]
+    category: maintainability
+    severity: low
+    confidence: medium
+    certainty: potential
+    title: "Double assertion through unknown/any bypasses type checker"
+    description: "Casting via 'as unknown as' or 'as any' defeats static type guarantees and can mask runtime mismatches."
+    pattern: '\bas\s+(?:unknown|any)\s+as\b|\bas\s+any\b'
+    skip_comments: true
+    recommendation: "Prefer explicit type guards, narrowed interfaces, or schema validation (e.g., Zod) at system boundaries."

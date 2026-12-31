@@ -1,0 +1,55 @@
+version: 1
+rules:
+  - id: JS-SEC-PROTO-001
+    languages: [javascript, typescript]
+    category: security
+    severity: high
+    confidence: medium
+    certainty: potential
+    title: "Potential prototype pollution via __proto__"
+    description: "Direct read or assignment of __proto__ or unsafe dynamic property merges can modify Object.prototype across the runtime."
+    pattern: '(?:\.__proto__\b|\[["'']__proto__["'']\]|\[["'']prototype["'']\])'
+    skip_comments: true
+    recommendation: "Use Object.create(null) for dictionaries, Map for dynamic keys, or explicitly block '__proto__', 'constructor', and 'prototype'."
+    references:
+      - "https://cwe.mitre.org/data/definitions/1321.html"
+
+  - id: JS-SEC-REGEX-001
+    languages: [javascript, typescript]
+    category: security
+    severity: medium
+    confidence: medium
+    certainty: potential
+    title: "Dynamic regular expression construction"
+    description: "Constructing RegExp() from non-literal input can enable catastrophic backtracking (ReDoS) or unexpected matching behavior."
+    pattern: '\bnew\s+RegExp\s*\(\s*(?!["''`/])'
+    skip_comments: true
+    recommendation: "Use a static regex literal or escape/validate untrusted input and enforce length limits."
+    references:
+      - "https://cwe.mitre.org/data/definitions/1333.html"
+
+  - id: JS-SEC-REACT-XSS-001
+    languages: [javascript, typescript]
+    category: security
+    severity: high
+    confidence: medium
+    certainty: potential
+    title: "Use of dangerouslySetInnerHTML"
+    description: "Injecting raw HTML bypasses React's built-in XSS escaping and can execute untrusted scripts if input is not sanitized."
+    pattern: '\bdangerouslySetInnerHTML\b'
+    skip_comments: true
+    recommendation: "Render structured JSX instead, or sanitize HTML with a vetted sanitizer such as DOMPurify before rendering."
+    references:
+      - "https://cwe.mitre.org/data/definitions/79.html"
+
+  - id: JS-MAINT-CONSOLE-001
+    languages: [javascript, typescript]
+    category: code_smell
+    severity: informational
+    confidence: low
+    certainty: informational
+    title: "Debug debugger statement left in source"
+    description: "A debugger statement pauses execution when developer tools are attached and should not remain in production code."
+    pattern: '^\s*debugger\s*;?\s*$'
+    skip_comments: true
+    recommendation: "Remove the debugger statement before merging."

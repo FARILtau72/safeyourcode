@@ -1,0 +1,86 @@
+# CodeSentinel Configuration Example
+# Copy to `.codesentinel.yaml` in your repository root to customize behavior.
+# Environment variables override values specified here (see docs/configuration.md).
+
+version: 1
+
+analysis:
+  # Supported languages to analyze: python, javascript, typescript
+  languages:
+    - python
+    - javascript
+    - typescript
+  # Glob patterns excluded from scanning (relative to repository root)
+  exclude_paths:
+    - ".git/**"
+    - ".venv/**"
+    - "venv/**"
+    - "node_modules/**"
+    - "dist/**"
+    - "build/**"
+    - "__pycache__/**"
+    - "*.min.js"
+    - "*.min.css"
+  # Maximum file size analyzed (bytes)
+  max_file_bytes: 524288
+  # Maximum number of files analyzed in a single run
+  max_files: 500
+  # Include surrounding lines of context for findings
+  context_lines: 3
+  # Custom YAML rule directories (relative to repository root or absolute)
+  custom_rule_dirs: []
+  # Minimum severity that triggers a non-zero exit code when --fail-on is not passed
+  fail_on: null  # critical | high | medium | low | informational | null
+
+analyzers:
+  # Built-in deterministic analyzers (zero external execution risk)
+  python_ast: true
+  js_ts_builtin: true
+  yaml_rules: true
+  secret_scanner: true
+
+  # Optional external static analysis CLI adapters (auto-detected on PATH)
+  ruff: true
+  bandit: true
+  eslint: true
+  tsc: true
+  semgrep: false  # Opt-in; requires local semgrep rules via semgrep_config
+
+  # Security boundary: never execute tools from target repo node_modules or
+  # load arbitrary repo JS config files (e.g., eslint.config.js) unless explicitly enabled.
+  allow_repo_config: false
+
+  # Optional local Semgrep config path (never uses remote --config auto by default)
+  semgrep_config: null
+
+  # Per-tool execution timeout in seconds
+  timeout_seconds: 30
+
+ai:
+  # External AI analysis is DISABLED by default for privacy and zero-surprise data flow.
+  # Enable explicitly here or via --ai / CODESENTINEL_AI_ENABLED=true.
+  enabled: false
+  # Provider: none | openai_compat | anthropic
+  provider: none
+  # Model name (e.g. gpt-4o-mini, claude-sonnet-4-20250514, or local Ollama model)
+  model: null
+  # Custom API base URL for openai_compat providers (HTTPS required except localhost/127.0.0.1)
+  base_url: null
+  # Environment variable holding the API key (never place raw keys in this file!)
+  api_key_env: CODESENTINEL_API_KEY
+  # Timeout in seconds for AI provider requests
+  timeout_seconds: 60
+  # Maximum total redacted diff/code characters sent to the AI provider
+  max_prompt_chars: 40000
+  # Require explicit acknowledgement in non-interactive runs before uploading code
+  require_disclosure_ack: false
+
+report:
+  # Default output format: markdown | json
+  format: markdown
+  # Always redact secrets in findings, evidence, and logs
+  redact_secrets: true
+  # Include tool availability and execution summary
+  include_tool_status: true
+  # Include testing recommendations in consolidated reports
+  include_test_plan: true

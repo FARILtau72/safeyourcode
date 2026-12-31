@@ -1,0 +1,71 @@
+version: 1
+rules:
+  - id: PY-SEC-YAML-001
+    languages: [python]
+    category: security
+    severity: high
+    confidence: high
+    certainty: confirmed
+    title: "Unsafe YAML deserialization"
+    description: "Calling yaml.load() or yaml.unsafe_load() without a safe loader can instantiate arbitrary Python objects and lead to code execution."
+    pattern: '\byaml\.(?:unsafe_load|load)\s*\((?![^)]*SafeLoader)'
+    skip_comments: true
+    recommendation: "Use yaml.safe_load() or explicitly pass Loader=yaml.SafeLoader."
+    references:
+      - "https://cwe.mitre.org/data/definitions/502.html"
+
+  - id: PY-SEC-HASH-001
+    languages: [python]
+    category: security
+    severity: medium
+    confidence: medium
+    certainty: likely
+    title: "Weak cryptographic hash algorithm (MD5/SHA-1)"
+    description: "MD5 and SHA-1 are vulnerable to collision attacks and are unsafe for passwords, signatures, or integrity-critical checks."
+    pattern: '\bhashlib\.(?:md5|sha1)\s*\((?![^)]*usedforsecurity\s*=\s*False)'
+    skip_comments: true
+    recommendation: "Use SHA-256/SHA-3 for integrity checks, or Argon2/scrypt/bcrypt for password hashing. If strictly non-security, pass usedforsecurity=False."
+    references:
+      - "https://cwe.mitre.org/data/definitions/327.html"
+
+  - id: PY-SEC-TEMP-001
+    languages: [python]
+    category: security
+    severity: medium
+    confidence: high
+    certainty: confirmed
+    title: "Insecure temporary file creation with mktemp()"
+    description: "tempfile.mktemp() is vulnerable to race conditions (TOCTOU) between name generation and file creation."
+    pattern: '\btempfile\.mktemp\s*\('
+    skip_comments: true
+    recommendation: "Use tempfile.NamedTemporaryFile() or tempfile.TemporaryDirectory() instead."
+    references:
+      - "https://cwe.mitre.org/data/definitions/377.html"
+
+  - id: PY-SEC-BIND-001
+    languages: [python]
+    category: security
+    severity: low
+    confidence: medium
+    certainty: potential
+    title: "Network listener bound to all interfaces (0.0.0.0)"
+    description: "Binding to 0.0.0.0 exposes a service on every network interface, which may be unintended in development or internal tools."
+    pattern: '(?i)(?:host\s*=\s*["'']0\.0\.0\.0["'']|\.bind\s*\(\s*\(\s*["'']0\.0\.0\.0["''])'
+    skip_comments: true
+    recommendation: "Bind to 127.0.0.1 for local-only services, or confirm firewall/authentication controls protect exposed interfaces."
+    references:
+      - "https://cwe.mitre.org/data/definitions/200.html"
+
+  - id: PY-SEC-DEBUG-001
+    languages: [python]
+    category: security
+    severity: medium
+    confidence: high
+    certainty: likely
+    title: "Web application debug mode enabled"
+    description: "Running Flask or similar frameworks with debug=True can expose interactive debuggers and stack traces in production."
+    pattern: '\.run\s*\([^)]*\bdebug\s*=\s*True\b'
+    skip_comments: true
+    recommendation: "Control debug mode via an environment variable that defaults to False in production."
+    references:
+      - "https://cwe.mitre.org/data/definitions/489.html"

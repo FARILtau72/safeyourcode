@@ -1,0 +1,245 @@
+"""Declarative YAML rule loader and safe pattern-matching engine."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from codesentinel.analyzers.base import (
+    AnalyzerContext,
+    AnalyzerResult,
+    BaseAnalyzer,
+    SourceFile,
+    is_line_in_scope,
+)
+from codesentinel.models.finding import (
+    Category,
+    Certainty,
+    Confidence,
+    Finding,
+    Severity,
+    ToolStatus,
+)
+from codesentinel.utils.fs import extract_snippet
+
+
+class RuleDefinition(BaseModel):
+    """Validated declarative pattern rule loaded from YAML."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=3, max_length=64)
+    languages: list[Literal["python", "javascript", "typescript"]]
+    category: Category
+    severity: Severity
+    confidence: Confidence
+    certainty: Certainty = Certainty.POTENTIAL
+    title: str = Field(..., min_length=3, max_length=200)
+    description: str = Field(..., min_length=5, max_length=2000)
+    pattern: str = Field(..., min_length=1, max_length=600)
+    skip_comments: bool = True
+    recommendation: str = Field(..., min_length=5, max_length=2000)
+    references: list[str] = Field(default_factory=list, max_length=10)
+
+
+class RuleFile(BaseModel):
+    """Top-level YAML rule bundle schema."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(default=1, ge=1, le=1)
+    rules: list[RuleDefinition] = Field(default_factory=list)
+
+
+def default_rules_dir() -> Path | None:
+    """Locate the bundled repository `rules/` directory when running from source or editable install."""
+    # src/codesentinel/analyzers/rule_engine.py -> project root is parents[3]
+    candidate = Path(__file__).resolve().parents[3] / "rules"
+    if candidate.is_dir():
+        return candidate
+    return None
+
+
+def load_rules_from_dirs(
+    dirs: list[Path],
+) -> tuple[list[tuple[RuleDefinition, re.Pattern[str]]], list[str]]:
+    """Load and compile YAML rules safely using yaml.safe_load."""
+    compiled: list[tuple[RuleDefinition, re.Pattern[str]]] = []
+    warnings: list[str] = []
+    seen_ids: set[str] = set()
+
+    for rule_dir in dirs:
+        if not rule_dir.is_dir():
+            warnings.append(f"Rule directory does not exist and was skipped: {rule_dir}")
+            continue
+        for yaml_path in sorted(rule_dir.rglob("*.yaml")):
+            try:
+                raw_data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+            except (OSError, yaml.YAMLError) as exc:
+                warnings.append(f"Failed to read rule file {yaml_path.name}: {exc}")
+                continue
+            if not raw_data:
+                continue
+            try:
+                bundle = RuleFile.model_validate(raw_data)
+            except ValidationError as exc:
+                warnings.append(
+                    f"Invalid rule schema in {yaml_path.name}: {exc.error_count()} error(s)"
+                )
+                continue
+
+            for rule in bundle.rules:
+                if rule.id in seen_ids:
+                    warnings.append(f"Duplicate rule id '{rule.id}' in {yaml_path.name} skipped.")
+                    continue
+                try:
+                    regex = re.compile(rule.pattern)
+                except re.error as exc:
+                    warnings.append(f"Invalid regex in rule '{rule.id}': {exc}")
+                    continue
+                seen_ids.add(rule.id)
+                compiled.append((rule, regex))
+
+    return compiled, warnings
+
+
+def _is_comment_line(stripped: str, language: str) -> bool:
+    if language == "python":
+        return stripped.startswith("#")
+    return stripped.startswith(("//", "/*", "*"))
+
+
+def _strip_inline_comment(line: str, language: str) -> str:
+    """Best-effort strip of trailing line comments outside string literals."""
+    in_single = False
+    in_double = False
+    in_backtick = False
+    escaped = False
+    length = len(line)
+    idx = 0
+    while idx < length:
+        ch = line[idx]
+        if escaped:
+            escaped = False
+            idx += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            idx += 1
+            continue
+        if ch == "'" and not in_double and not in_backtick:
+            in_single = not in_single
+        elif ch == '"' and not in_single and not in_backtick:
+            in_double = not in_double
+        elif ch == "`" and language != "python" and not in_single and not in_double:
+            in_backtick = not in_backtick
+        elif not in_single and not in_double and not in_backtick:
+            if language == "python" and ch == "#":
+                return line[:idx]
+            if language != "python" and ch == "/" and idx + 1 < length and line[idx + 1] == "/":
+                return line[:idx]
+        idx += 1
+    return line
+
+
+class YamlRuleAnalyzer(BaseAnalyzer):
+    """Applies declarative YAML rules across supported languages."""
+
+    name = "yaml-rules"
+    kind = "builtin"
+    supported_languages = frozenset({"python", "javascript", "typescript"})
+
+    def __init__(self, extra_rule_dirs: list[Path] | None = None) -> None:
+        dirs: list[Path] = []
+        bundled = default_rules_dir()
+        if bundled:
+            dirs.append(bundled)
+        if extra_rule_dirs:
+            dirs.extend(extra_rule_dirs)
+        self.rules, self.load_warnings = load_rules_from_dirs(dirs)
+
+    def _scan_file(
+        self,
+        src: SourceFile,
+        *,
+        diff_only: bool,
+        context_lines: int,
+    ) -> list[Finding]:
+        findings: list[Finding] = []
+        applicable = [(rule, rx) for rule, rx in self.rules if src.language in rule.languages]
+        if not applicable:
+            return findings
+
+        in_block_comment = False
+        for line_no, raw_line in enumerate(src.content.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if src.language in {"javascript", "typescript"}:
+                if in_block_comment:
+                    if "*/" in stripped:
+                        in_block_comment = False
+                    continue
+                if stripped.startswith("/*") and "*/" not in stripped:
+                    in_block_comment = True
+                    continue
+
+            if not is_line_in_scope(src, line_no, diff_only=diff_only):
+                continue
+
+            for rule, regex in applicable:
+                if rule.skip_comments:
+                    if _is_comment_line(stripped, src.language):
+                        continue
+                    target_text = _strip_inline_comment(raw_line, src.language)
+                else:
+                    target_text = raw_line
+
+                if regex.search(target_text):
+                    findings.append(
+                        Finding(
+                            id=f"CS-{rule.category.value[:3].upper()}-TMP",
+                            category=rule.category,
+                            severity=rule.severity,
+                            confidence=rule.confidence,
+                            certainty=rule.certainty,
+                            title=rule.title,
+                            description=rule.description,
+                            file=src.rel_path,
+                            line=line_no,
+                            evidence=extract_snippet(src.content, line_no, context_lines),
+                            recommendation=rule.recommendation,
+                            source=self.name,
+                            rule_id=rule.id,
+                            references=rule.references,
+                        )
+                    )
+        return findings
+
+    def analyze(self, context: AnalyzerContext) -> AnalyzerResult:
+        context.warnings.extend(self.load_warnings)
+        findings: list[Finding] = []
+        for src in context.files:
+            if src.language not in self.supported_languages:
+                continue
+            findings.extend(
+                self._scan_file(
+                    src,
+                    diff_only=context.diff_only,
+                    context_lines=context.config.analysis.context_lines,
+                )
+            )
+        return AnalyzerResult(
+            status=ToolStatus(
+                name=self.name,
+                kind="builtin",
+                available=True,
+                executed=True,
+                status="completed",
+                findings_count=len(findings),
+                message=f"Applied {len(self.rules)} declarative YAML rule(s).",
+            ),
+            findings=findings,
+        )

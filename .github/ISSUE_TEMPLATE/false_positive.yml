@@ -1,0 +1,30 @@
+name: False Positive / False Negative
+description: Report a noisy finding (false positive) or missed issue (false negative) with a minimal sanitized snippet.
+title: "[Accuracy]: "
+labels: ["accuracy"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Report Type
+      options:
+        - False Positive (should NOT have been flagged)
+        - False Negative (should have been flagged)
+        - Wrong severity / confidence / certainty
+    validations:
+      required: true
+  - type: input
+    id: rule_id
+    attributes:
+      label: Rule ID and Source
+      placeholder: "e.g., PY-BUG-NONE-DEREF (python-ast)"
+    validations:
+      required: true
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Minimal Sanitized Code Snippet
+      description: Remove all proprietary details and real secrets.
+      render: text
+    validations:
+      required: true
