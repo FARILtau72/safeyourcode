@@ -1,15 +1,37 @@
-"""Provider-agnostic AI integration contracts."""
+"""Provider-agnostic AI integration contracts and safe HTTP helpers."""
 
 from __future__ import annotations
 
+import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
 from codesentinel.models.finding import Finding
 
+MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap
+
 
 class ProviderError(RuntimeError):
     """Raised when an AI provider request fails or returns unusable data."""
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so API keys and code payloads are never forwarded elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise ProviderError(f"Refusing to follow HTTP redirect ({code}) from AI endpoint.")
+
+
+def open_no_redirect(req: urllib.request.Request, *, timeout_seconds: int) -> bytes:
+    """Execute an HTTP request without following redirects and with a strict response size cap."""
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    with opener.open(req, timeout=timeout_seconds) as resp:
+        data = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
+    if len(data) > MAX_HTTP_RESPONSE_BYTES:
+        raise ProviderError(
+            f"AI provider response exceeded maximum allowed size ({MAX_HTTP_RESPONSE_BYTES} bytes)."
+        )
+    return data
 
 
 @dataclass(frozen=True)

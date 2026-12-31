@@ -39,7 +39,17 @@ def _dedup_fingerprint(finding: Finding) -> tuple[str, int, str]:
         ("sqli", ("sql injection", "b608", "s608", "sqli")),
         ("md5_sha1", ("md5", "sha1", "sha-1", "b324", "s324")),
         ("mktemp", ("mktemp", "b306", "s306")),
-        ("bare_except", ("bare except", "b110", "e722", "s110")),
+        (
+            "swallow_except",
+            (
+                "py-err-swallow-except",
+                "broad exception silently swallowed",
+                "try-except-pass",
+                "b110",
+                "s110",
+            ),
+        ),
+        ("bare_except", ("bare except", "e722", "py-err-bare-except")),
         ("mutable_default", ("mutable default", "b006")),
         ("assign_cond", ("assignment inside conditional", "no-cond-assign")),
         ("self_compare", ("self-comparison", "no-self-compare")),

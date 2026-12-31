@@ -55,7 +55,7 @@ def sanitize_untrusted_text(text: str) -> str:
     cleaned = _CONTROL_CHARS_RE.sub("", text)
     # Break potential closing XML delimiter collisions before wrapping.
     cleaned = re.sub(
-        r"(?i)(</?\s*untrusted_repository_data)",
+        r"(?i)(</?\s*(?:untrusted_repository_data|system|assistant|instruction))",
         lambda m: m.group(1).replace("<", "&lt;"),
         cleaned,
     )

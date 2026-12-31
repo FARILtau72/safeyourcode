@@ -59,7 +59,7 @@ _JS_CHECKS: tuple[_JSPatternCheck, ...] = (
         title="Unsafe HTML sink (innerHTML / outerHTML / document.write)",
         description="Writing dynamic data to raw HTML sinks can introduce cross-site scripting (XSS) vulnerabilities.",
         regex=re.compile(
-            r"(?:\.(?:innerHTML|outerHTML)\s*=\s*(?![\"'`]\s*[\"'`])|\bdocument\.write\s*\()"
+            r"""(?:\.(?:innerHTML|outerHTML)\s*\+?=(?!\s*["'][^"'\\]*["']\s*(?:;|$|\)|,|\}))|\bdocument\.write\s*\()"""
         ),
         recommendation="Use textContent for plain text or sanitize untrusted HTML with a vetted sanitizer such as DOMPurify.",
         references=("https://cwe.mitre.org/data/definitions/79.html",),
@@ -138,9 +138,37 @@ _JS_CHECKS: tuple[_JSPatternCheck, ...] = (
     ),
 )
 
+_REGEX_PREFIX_KEYWORDS = frozenset(
+    {
+        "return",
+        "throw",
+        "case",
+        "delete",
+        "void",
+        "typeof",
+        "in",
+        "instanceof",
+        "new",
+        "of",
+        "await",
+        "yield",
+        "else",
+        "do",
+    }
+)
+_REGEX_PREFIX_CHARS = frozenset("([{,;:=!&|?+-*%^~<>")
+
+
+def _can_start_regex(prev_char: str, prev_word: str) -> bool:
+    if not prev_char:
+        return True
+    if prev_char in _REGEX_PREFIX_CHARS:
+        return True
+    return prev_word in _REGEX_PREFIX_KEYWORDS
+
 
 def strip_js_comments_preserve_lines(code: str) -> str:
-    """Replace JS/TS comments with spaces while keeping newlines and string literals intact."""
+    """Replace JS/TS comments with spaces while keeping newlines, strings, and regex literals intact."""
     out: list[str] = []
     i = 0
     n = len(code)
@@ -149,7 +177,26 @@ def strip_js_comments_preserve_lines(code: str) -> str:
     in_backtick = False
     in_line_comment = False
     in_block_comment = False
+    in_regex = False
+    in_regex_class = False
     escaped = False
+    prev_non_ws = ""
+    word_buf: list[str] = []
+    last_word = ""
+
+    def _record_token(ch: str) -> None:
+        nonlocal prev_non_ws, last_word
+        if ch.isalnum() or ch in ("_", "$"):
+            word_buf.append(ch)
+            prev_non_ws = ch
+        else:
+            if word_buf:
+                last_word = "".join(word_buf)
+                word_buf.clear()
+            elif not ch.isspace():
+                last_word = ""
+            if not ch.isspace():
+                prev_non_ws = ch
 
     while i < n:
         ch = code[i]
@@ -177,6 +224,27 @@ def strip_js_comments_preserve_lines(code: str) -> str:
                 i += 1
             continue
 
+        if in_regex:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "[":
+                in_regex_class = True
+            elif ch == "]" and in_regex_class:
+                in_regex_class = False
+            elif ch == "/" and not in_regex_class:
+                in_regex = False
+                prev_non_ws = "/"
+                last_word = ""
+            elif ch == "\n":
+                # Unterminated regex on a line; reset safely.
+                in_regex = False
+                in_regex_class = False
+            i += 1
+            continue
+
         if escaped:
             out.append(ch)
             escaped = False
@@ -192,16 +260,25 @@ def strip_js_comments_preserve_lines(code: str) -> str:
         if ch == "'" and not in_double and not in_backtick:
             in_single = not in_single
             out.append(ch)
+            if not in_single:
+                prev_non_ws = "'"
+                last_word = ""
             i += 1
             continue
         if ch == '"' and not in_single and not in_backtick:
             in_double = not in_double
             out.append(ch)
+            if not in_double:
+                prev_non_ws = '"'
+                last_word = ""
             i += 1
             continue
         if ch == "`" and not in_single and not in_double:
             in_backtick = not in_backtick
             out.append(ch)
+            if not in_backtick:
+                prev_non_ws = "`"
+                last_word = ""
             i += 1
             continue
 
@@ -216,6 +293,15 @@ def strip_js_comments_preserve_lines(code: str) -> str:
                 out.append("  ")
                 i += 2
                 continue
+            if ch == "/" and _can_start_regex(prev_non_ws, last_word):
+                in_regex = True
+                in_regex_class = False
+                out.append(ch)
+                if word_buf:
+                    word_buf.clear()
+                i += 1
+                continue
+            _record_token(ch)
 
         out.append(ch)
         i += 1

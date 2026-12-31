@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Literal
@@ -60,6 +61,7 @@ class CodeSentinelEngine:
         *,
         config_path: Path | None = None,
         config_override: CodeSentinelConfig | None = None,
+        trust_repo_config: bool = False,
     ) -> None:
         self.target_path = target_path.resolve()
         if not self.target_path.exists():
@@ -68,11 +70,16 @@ class CodeSentinelEngine:
             self.target_path if self.target_path.is_dir() else self.target_path.parent
         )
         self.repo_root = self._resolve_repo_root()
+        self.config_warnings: list[str] = []
         if config_override is not None:
             self.config = config_override
             self.config_file: Path | None = None
         else:
-            self.config, self.config_file = load_config(self.repo_root, config_path)
+            self.config, self.config_file, self.config_warnings = load_config(
+                self.repo_root,
+                config_path,
+                trust_repo_config=trust_repo_config,
+            )
 
     def _resolve_repo_root(self) -> Path:
         try:
@@ -152,11 +159,18 @@ class CodeSentinelEngine:
             if not lang or lang not in allowed_langs:
                 continue
             abs_path = (self.repo_root / rel).resolve()
-            content, skip_reason = read_text_safe(
-                abs_path,
-                root=self.repo_root,
-                max_bytes=self.config.analysis.max_file_bytes,
-            )
+            if changeset.snapshot_ref is not None:
+                content, skip_reason = git_repo.read_file_at_ref(
+                    changeset.snapshot_ref,
+                    rel,
+                    max_bytes=self.config.analysis.max_file_bytes,
+                )
+            else:
+                content, skip_reason = read_text_safe(
+                    abs_path,
+                    root=self.repo_root,
+                    max_bytes=self.config.analysis.max_file_bytes,
+                )
             if content is None:
                 warnings.append(f"Skipped changed file {rel}: {skip_reason}")
                 continue
@@ -167,7 +181,8 @@ class CodeSentinelEngine:
                     rel_path=rel,
                     language=lang,
                     content=content,
-                    changed_lines=added_lines if added_lines else None,
+                    # Keep empty set (delete-only hunk) distinct from None (full-file scan).
+                    changed_lines=set(added_lines),
                 )
             )
 
@@ -203,6 +218,65 @@ class CodeSentinelEngine:
             loaded = loaded[: self.config.analysis.max_files]
 
         return loaded, changeset
+
+    def _run_analyzers_on_files(
+        self,
+        *,
+        files: list[SourceFile],
+        changeset: ChangeSet | None,
+        diff_only: bool,
+        use_git_diff: bool,
+        warnings: list[str],
+    ) -> tuple[list[Finding], list[ToolStatus]]:
+        raw_findings: list[Finding] = []
+        tool_statuses: list[ToolStatus] = []
+        registry = AnalyzerRegistry(self.config, self.repo_root)
+
+        use_snapshot_dir = changeset is not None and changeset.snapshot_ref is not None
+        if use_snapshot_dir:
+            # Materialize snapshot files into an isolated temp directory so both built-in
+            # and external CLI analyzers inspect the exact ref/index bytes rather than disk.
+            with tempfile.TemporaryDirectory(prefix="codesentinel_snap_") as tmp_dir:
+                snap_root = Path(tmp_dir).resolve()
+                snap_files: list[SourceFile] = []
+                for src in files:
+                    dest = (snap_root / src.rel_path).resolve()
+                    if not dest.is_relative_to(snap_root):
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(src.content, encoding="utf-8")
+                    snap_files.append(
+                        SourceFile(
+                            abs_path=dest,
+                            rel_path=src.rel_path,
+                            language=src.language,
+                            content=src.content,
+                            changed_lines=src.changed_lines,
+                        )
+                    )
+                context = AnalyzerContext(
+                    repo_root=snap_root,
+                    files=snap_files,
+                    config=self.config,
+                    diff_only=diff_only and use_git_diff,
+                    warnings=warnings,
+                )
+                results, disabled_statuses = registry.run_all(context)
+        else:
+            context = AnalyzerContext(
+                repo_root=self.repo_root,
+                files=files,
+                config=self.config,
+                diff_only=diff_only and use_git_diff,
+                warnings=warnings,
+            )
+            results, disabled_statuses = registry.run_all(context)
+
+        for res in results:
+            tool_statuses.append(res.status)
+            raw_findings.extend(res.findings)
+        tool_statuses.extend(disabled_statuses)
+        return raw_findings, tool_statuses
 
     def _scan_prompt_injection(self, files: list[SourceFile], warnings: list[str]) -> list[Finding]:
         findings: list[Finding] = []
@@ -242,6 +316,7 @@ class CodeSentinelEngine:
         files: list[SourceFile],
         existing_findings: list[Finding],
         warnings: list[str],
+        ack_ai_disclosure: bool = False,
     ) -> tuple[list[Finding], ToolStatus, str | None]:
         provider, status_msg = build_ai_provider(self.config.ai)
         if provider is None:
@@ -271,6 +346,27 @@ class CodeSentinelEngine:
                     status="missing",
                     version=provider.model,
                     message=reason,
+                ),
+                None,
+            )
+
+        if self.config.ai.require_disclosure_ack and not ack_ai_disclosure:
+            msg = (
+                "AI analysis requires explicit disclosure acknowledgement "
+                f"before sending redacted code ({len(files)} file(s)) to {provider.endpoint_description}. "
+                "Re-run with --ack-ai-disclosure to proceed."
+            )
+            warnings.append(msg)
+            return (
+                [],
+                ToolStatus(
+                    name=provider.name,
+                    kind="ai_provider",
+                    available=True,
+                    executed=False,
+                    status="skipped",
+                    version=provider.model,
+                    message=msg,
                 ),
                 None,
             )
@@ -336,9 +432,10 @@ class CodeSentinelEngine:
         security_only: bool = False,
         include_pr_summary: bool = False,
         include_test_plan: bool = False,
+        ack_ai_disclosure: bool = False,
     ) -> QualityReport:
         """Execute a complete read-only analysis run and return a validated QualityReport."""
-        warnings: list[str] = []
+        warnings: list[str] = list(self.config_warnings)
         changeset: ChangeSet | None = None
 
         if use_git_diff:
@@ -358,19 +455,13 @@ class CodeSentinelEngine:
         tool_statuses: list[ToolStatus] = []
 
         if files:
-            context = AnalyzerContext(
-                repo_root=self.repo_root,
+            raw_findings, tool_statuses = self._run_analyzers_on_files(
                 files=files,
-                config=self.config,
-                diff_only=diff_only and use_git_diff,
+                changeset=changeset,
+                diff_only=diff_only,
+                use_git_diff=use_git_diff,
                 warnings=warnings,
             )
-            registry = AnalyzerRegistry(self.config, self.repo_root)
-            results, disabled_statuses = registry.run_all(context)
-            for res in results:
-                tool_statuses.append(res.status)
-                raw_findings.extend(res.findings)
-            tool_statuses.extend(disabled_statuses)
             raw_findings.extend(self._scan_prompt_injection(files, warnings))
         else:
             warnings.append("No supported Python/JavaScript/TypeScript files in scope.")
@@ -385,6 +476,7 @@ class CodeSentinelEngine:
                 files=files,
                 existing_findings=raw_findings,
                 warnings=warnings,
+                ack_ai_disclosure=ack_ai_disclosure,
             )
             if security_only:
                 ai_findings = [f for f in ai_findings if f.category == Category.SECURITY]

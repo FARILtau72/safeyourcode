@@ -35,6 +35,13 @@ def _component_name(rel_path: str) -> str:
     return parts[0]
 
 
+def _is_sensitive_path(rel_path: str) -> bool:
+    import re
+
+    tokens = {tok for tok in re.split(r"[/_\-.]+", rel_path.lower()) if tok}
+    return bool(tokens & set(_SENSITIVE_PATH_TOKENS))
+
+
 def build_pr_summary(changeset: ChangeSet, findings: list[Finding]) -> PRSummary:
     """Summarize changed files, components, regression hotspots, and risk level."""
     added = sum(f.lines_added_count for f in changeset.files)
@@ -43,11 +50,7 @@ def build_pr_summary(changeset: ChangeSet, findings: list[Finding]) -> PRSummary
     components = sorted({_component_name(f.path) for f in changeset.files})
 
     regressions: list[str] = []
-    sensitive_touched = [
-        f.path
-        for f in changeset.files
-        if any(tok in f.path.lower() for tok in _SENSITIVE_PATH_TOKENS)
-    ]
+    sensitive_touched = [f.path for f in changeset.files if _is_sensitive_path(f.path)]
     if sensitive_touched:
         regressions.append(
             f"Sensitive component(s) modified: {', '.join(sensitive_touched[:5])} — verify authorization, validation, and failure paths."

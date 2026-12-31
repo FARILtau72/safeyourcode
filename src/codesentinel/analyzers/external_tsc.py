@@ -123,12 +123,29 @@ class TypeScriptCompilerAnalyzer(BaseAnalyzer):
                 )
             )
 
+        if result.returncode not in (0, 2):
+            detail = (result.stderr.strip() or result.stdout.strip())[:400]
+            return AnalyzerResult(
+                status=ToolStatus(
+                    name=self.name,
+                    kind="external",
+                    available=available,
+                    executed=True,
+                    status="error",
+                    version=version,
+                    message=detail or f"tsc exited with code {result.returncode}",
+                    install_hint=self.install_hint,
+                )
+            )
+
         file_map = {f.abs_path.resolve(): f for f in ts_files}
         findings: list[Finding] = []
+        matched_any_diag = False
         for line in (result.stdout + "\n" + result.stderr).splitlines():
             match = _TSC_LINE_RE.match(line.strip())
             if not match:
                 continue
+            matched_any_diag = True
             raw_path, row_s, _col_s, level, code, message = match.groups()
             src = file_map.get((context.repo_root / raw_path).resolve())
             if src is None:
@@ -153,6 +170,22 @@ class TypeScriptCompilerAnalyzer(BaseAnalyzer):
                     recommendation=f"Fix TypeScript diagnostic {code}.",
                     source=self.name,
                     rule_id=f"TSC-{code}",
+                )
+            )
+
+        if result.returncode == 2 and not matched_any_diag:
+            detail = (result.stderr.strip() or result.stdout.strip())[:400]
+            return AnalyzerResult(
+                status=ToolStatus(
+                    name=self.name,
+                    kind="external",
+                    available=available,
+                    executed=True,
+                    status="error",
+                    version=version,
+                    message=detail
+                    or "tsc exited with code 2 and produced no parseable diagnostics.",
+                    install_hint=self.install_hint,
                 )
             )
 

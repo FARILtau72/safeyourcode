@@ -60,6 +60,10 @@ Issues = "https://github.com/FARILtau72/safeyourcode/issues"
 [tool.hatch.build.targets.wheel]
 packages = ["src/codesentinel"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"rules" = "codesentinel/_bundled_rules"
+"skills" = "codesentinel/_bundled_skills"
+
 [tool.hatch.build.targets.sdist]
 include = [
     "src/codesentinel",

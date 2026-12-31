@@ -69,6 +69,7 @@ class ChangeSet(BaseModel):
 
     base_ref: str | None = None
     head_ref: str | None = None
+    snapshot_ref: str | None = None  # Git tree-ish to read file contents from ("" = index)
     raw_diff: str = ""
     files: list[DiffFile] = Field(default_factory=list)
     untracked_files: list[str] = Field(default_factory=list)

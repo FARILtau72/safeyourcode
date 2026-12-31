@@ -56,8 +56,18 @@ class RuleFile(BaseModel):
 
 
 def default_rules_dir() -> Path | None:
-    """Locate the bundled repository `rules/` directory when running from source or editable install."""
-    # src/codesentinel/analyzers/rule_engine.py -> project root is parents[3]
+    """Locate bundled YAML rules in both wheel installs and source/editable checkouts."""
+    from importlib.resources import files
+
+    try:
+        bundled_ref = files("codesentinel").joinpath("_bundled_rules")
+        bundled_path = Path(str(bundled_ref))
+        if bundled_path.is_dir():
+            return bundled_path
+    except (ModuleNotFoundError, TypeError, ValueError):
+        pass
+
+    # Fallback for source/editable checkouts: src/codesentinel/analyzers/rule_engine.py -> repo root.
     candidate = Path(__file__).resolve().parents[3] / "rules"
     if candidate.is_dir():
         return candidate
@@ -76,7 +86,8 @@ def load_rules_from_dirs(
         if not rule_dir.is_dir():
             warnings.append(f"Rule directory does not exist and was skipped: {rule_dir}")
             continue
-        for yaml_path in sorted(rule_dir.rglob("*.yaml")):
+        yaml_files = sorted({*rule_dir.rglob("*.yaml"), *rule_dir.rglob("*.yml")})
+        for yaml_path in yaml_files:
             try:
                 raw_data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
             except (OSError, yaml.YAMLError) as exc:
@@ -107,43 +118,79 @@ def load_rules_from_dirs(
     return compiled, warnings
 
 
-def _is_comment_line(stripped: str, language: str) -> bool:
+def _strip_inline_comments(line: str, language: str) -> str:
+    """Strip trailing line comments and inline JS/TS /* ... */ segments outside string literals."""
     if language == "python":
-        return stripped.startswith("#")
-    return stripped.startswith(("//", "/*", "*"))
+        in_single = False
+        in_double = False
+        escaped = False
+        for idx, ch in enumerate(line):
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\":
+                escaped = True
+                continue
+            if ch == "'" and not in_double:
+                in_single = not in_single
+            elif ch == '"' and not in_single:
+                in_double = not in_double
+            elif ch == "#" and not in_single and not in_double:
+                return line[:idx]
+        return line
 
-
-def _strip_inline_comment(line: str, language: str) -> str:
-    """Best-effort strip of trailing line comments outside string literals."""
+    out: list[str] = []
     in_single = False
     in_double = False
     in_backtick = False
+    in_block = False
     escaped = False
-    length = len(line)
     idx = 0
+    length = len(line)
     while idx < length:
         ch = line[idx]
+        nxt = line[idx + 1] if idx + 1 < length else ""
+        if in_block:
+            if ch == "*" and nxt == "/":
+                in_block = False
+                out.append("  ")
+                idx += 2
+            else:
+                out.append(" ")
+                idx += 1
+            continue
         if escaped:
+            out.append(ch)
             escaped = False
             idx += 1
             continue
-        if ch == "\\":
+        if ch == "\\" and (in_single or in_double or in_backtick):
+            out.append(ch)
             escaped = True
             idx += 1
             continue
         if ch == "'" and not in_double and not in_backtick:
             in_single = not in_single
+            out.append(ch)
         elif ch == '"' and not in_single and not in_backtick:
             in_double = not in_double
-        elif ch == "`" and language != "python" and not in_single and not in_double:
+            out.append(ch)
+        elif ch == "`" and not in_single and not in_double:
             in_backtick = not in_backtick
+            out.append(ch)
         elif not in_single and not in_double and not in_backtick:
-            if language == "python" and ch == "#":
-                return line[:idx]
-            if language != "python" and ch == "/" and idx + 1 < length and line[idx + 1] == "/":
-                return line[:idx]
+            if ch == "/" and nxt == "/":
+                break
+            if ch == "/" and nxt == "*":
+                in_block = True
+                out.append("  ")
+                idx += 2
+                continue
+            out.append(ch)
+        else:
+            out.append(ch)
         idx += 1
-    return line
+    return "".join(out)
 
 
 class YamlRuleAnalyzer(BaseAnalyzer):
@@ -155,12 +202,18 @@ class YamlRuleAnalyzer(BaseAnalyzer):
 
     def __init__(self, extra_rule_dirs: list[Path] | None = None) -> None:
         dirs: list[Path] = []
+        extra_warnings: list[str] = []
         bundled = default_rules_dir()
         if bundled:
             dirs.append(bundled)
+        else:
+            extra_warnings.append(
+                "Bundled YAML rules directory was not found; only custom rule dirs will run."
+            )
         if extra_rule_dirs:
             dirs.extend(extra_rule_dirs)
-        self.rules, self.load_warnings = load_rules_from_dirs(dirs)
+        self.rules, load_warnings = load_rules_from_dirs(dirs)
+        self.load_warnings = [*extra_warnings, *load_warnings]
 
     def _scan_file(
         self,
@@ -177,23 +230,35 @@ class YamlRuleAnalyzer(BaseAnalyzer):
         in_block_comment = False
         for line_no, raw_line in enumerate(src.content.splitlines(), start=1):
             stripped = raw_line.strip()
-            if src.language in {"javascript", "typescript"}:
-                if in_block_comment:
-                    if "*/" in stripped:
-                        in_block_comment = False
+            if src.language in {"javascript", "typescript"} and in_block_comment:
+                end_idx = raw_line.find("*/")
+                if end_idx == -1:
                     continue
-                if stripped.startswith("/*") and "*/" not in stripped:
-                    in_block_comment = True
+                in_block_comment = False
+                raw_line = raw_line[end_idx + 2 :]
+                stripped = raw_line.strip()
+                if not stripped:
                     continue
+            elif (
+                src.language in {"javascript", "typescript"}
+                and stripped.startswith("/*")
+                and "*/" not in stripped
+            ):
+                in_block_comment = True
+                continue
 
             if not is_line_in_scope(src, line_no, diff_only=diff_only):
                 continue
 
             for rule, regex in applicable:
                 if rule.skip_comments:
-                    if _is_comment_line(stripped, src.language):
+                    if src.language == "python" and stripped.startswith("#"):
                         continue
-                    target_text = _strip_inline_comment(raw_line, src.language)
+                    if src.language != "python" and stripped.startswith(("//", "*")):
+                        continue
+                    target_text = _strip_inline_comments(raw_line, src.language)
+                    if not target_text.strip():
+                        continue
                 else:
                     target_text = raw_line
 

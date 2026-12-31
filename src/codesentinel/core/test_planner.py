@@ -22,21 +22,35 @@ def _is_test_file(rel_path: str) -> bool:
     )
 
 
+def _candidate_test_names(stem: str) -> frozenset[str]:
+    return frozenset(
+        {
+            f"test_{stem}",
+            f"{stem}_test",
+            f"{stem}.test",
+            f"{stem}.spec",
+        }
+    )
+
+
 def _find_candidate_tests(repo_root: Path, target_rel: str) -> list[str]:
-    """Match a source file stem against existing test filenames in the repository."""
+    """Match a source file stem against existing test filenames using exact naming conventions."""
+    import os
+
+    from codesentinel.utils.fs import ALWAYS_EXCLUDED_DIRS
+
     if _is_test_file(target_rel):
         return [target_rel]
     stem = PurePosixPath(target_rel).stem.lower()
     if not stem or stem == "__init__":
         return []
+    wanted = _candidate_test_names(stem)
     matches: list[str] = []
-    for sub in ("tests", "test", "__tests__", "src"):
-        base = repo_root / sub
-        if not base.is_dir():
-            continue
-        for candidate in base.rglob("*"):
-            if not candidate.is_file():
-                continue
+    for dirpath, dirnames, filenames in os.walk(repo_root, followlinks=False):
+        dirnames[:] = [d for d in sorted(dirnames) if d not in ALWAYS_EXCLUDED_DIRS]
+        current_dir = Path(dirpath)
+        for filename in sorted(filenames):
+            candidate = current_dir / filename
             try:
                 rel = candidate.relative_to(repo_root).as_posix()
             except ValueError:
@@ -44,7 +58,7 @@ def _find_candidate_tests(repo_root: Path, target_rel: str) -> list[str]:
             if not _is_test_file(rel):
                 continue
             cname = candidate.stem.lower()
-            if stem in cname:
+            if cname in wanted or cname.startswith((f"test_{stem}_", f"{stem}_test_")):
                 matches.append(rel)
     return sorted(set(matches))[:5]
 

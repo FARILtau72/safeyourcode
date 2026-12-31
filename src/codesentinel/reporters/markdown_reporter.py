@@ -14,6 +14,24 @@ _SEVERITY_LABELS = {
 }
 
 
+def _code_fence(text: str) -> str:
+    """Return a backtick fence strictly longer than any backtick run inside text."""
+    max_run = 0
+    current = 0
+    for ch in text:
+        if ch == "`":
+            current += 1
+            if current > max_run:
+                max_run = current
+        else:
+            current = 0
+    return "`" * max(3, max_run + 1)
+
+
+def _escape_table_cell(text: str) -> str:
+    return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
 class MarkdownReporter:
     """Renders QualityReport objects as concise, actionable Markdown."""
 
@@ -68,7 +86,7 @@ class MarkdownReporter:
             for f in report.findings:
                 sev = _SEVERITY_LABELS.get(f.severity.value, f.severity.value.upper())
                 loc = f"`{f.file}:{f.line}`"
-                safe_title = f.title.replace("|", "\\|")
+                safe_title = _escape_table_cell(f.title)
                 lines.append(
                     f"| `{f.id}` | {sev} | {f.confidence.value} | {f.certainty.value} | {f.category.value} | {loc} | {safe_title} |"
                 )
@@ -76,6 +94,7 @@ class MarkdownReporter:
 
             for f in report.findings:
                 sev = _SEVERITY_LABELS.get(f.severity.value, f.severity.value.upper())
+                fence = _code_fence(f.evidence)
                 lines.extend(
                     [
                         f"### {f.id}: {f.title}",
@@ -91,9 +110,9 @@ class MarkdownReporter:
                 lines.extend(
                     [
                         "",
-                        "```text",
+                        f"{fence}text",
                         f.evidence,
-                        "```",
+                        fence,
                         "",
                     ]
                 )
@@ -135,7 +154,7 @@ class MarkdownReporter:
                 ]
             )
             for t in report.tools:
-                note = t.message.replace("|", "\\|")
+                note = _escape_table_cell(t.message)
                 if t.status == "missing" and t.install_hint:
                     note = f"{note} (`{t.install_hint}`)"
                 lines.append(

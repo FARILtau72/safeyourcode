@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import Path
 
 from codesentinel.models.diff import ChangeSet, DiffFile, DiffHunk, DiffLine
-from codesentinel.utils.fs import detect_language, is_within_root
+from codesentinel.utils.fs import detect_language, is_binary_bytes, is_within_root
 from codesentinel.utils.subprocess_safe import find_system_binary, run_safe_command
 
-_DIFF_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$")
+_DIFF_HEADER_UNQUOTED_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
+_DIFF_HEADER_QUOTED_RE = re.compile(r'^diff --git "((?:\\.|[^"\\])+)" "((?:\\.|[^"\\])+)"$')
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._/\-^~@{}]+$")
 
@@ -19,15 +21,34 @@ class GitError(RuntimeError):
 
 
 def _validate_ref(ref: str) -> str:
-    """Reject option-like or unsafe Git ref strings to prevent argument injection."""
+    """Reject option-like, range, or unsafe Git ref strings to prevent argument injection."""
     cleaned = ref.strip()
-    if not cleaned or cleaned.startswith("-") or not _SAFE_REF_RE.match(cleaned):
+    if not cleaned or cleaned.startswith("-") or ".." in cleaned or not _SAFE_REF_RE.match(cleaned):
         raise GitError(f"Invalid or unsafe Git ref: {ref!r}")
     return cleaned
 
 
+def _unquote_git_path(raw: str) -> str:
+    """Decode optional C-style quoted paths emitted by Git diff headers."""
+    stripped = raw.strip()
+    if stripped.startswith('"') and stripped.endswith('"') and len(stripped) >= 2:
+        inner = stripped[1:-1]
+        try:
+            decoded = codecs.escape_decode(inner.encode("utf-8"))[0].decode(
+                "utf-8", errors="replace"
+            )
+        except ValueError:
+            decoded = inner
+        return decoded
+    return stripped
+
+
+def _strip_prefix(path: str, prefix: str) -> str:
+    return path.removeprefix(prefix) if path.startswith(prefix) else path
+
+
 def parse_unified_diff(raw_diff: str) -> list[DiffFile]:
-    """Parse unified Git diff output into structured DiffFile objects."""
+    """Parse unified Git diff output (including quoted paths with spaces) into DiffFile objects."""
     files: list[DiffFile] = []
     current_file: DiffFile | None = None
     current_hunk: DiffHunk | None = None
@@ -35,9 +56,16 @@ def parse_unified_diff(raw_diff: str) -> list[DiffFile]:
     new_line = 0
 
     for line in raw_diff.splitlines():
-        header_match = _DIFF_HEADER_RE.match(line)
-        if header_match:
-            old_path, new_path = header_match.group(1), header_match.group(2)
+        if line.startswith("diff --git "):
+            quoted_match = _DIFF_HEADER_QUOTED_RE.match(line)
+            unquoted_match = _DIFF_HEADER_UNQUOTED_RE.match(line) if not quoted_match else None
+            if quoted_match:
+                old_path = _strip_prefix(_unquote_git_path(f'"{quoted_match.group(1)}"'), "a/")
+                new_path = _strip_prefix(_unquote_git_path(f'"{quoted_match.group(2)}"'), "b/")
+            elif unquoted_match:
+                old_path, new_path = unquoted_match.group(1), unquoted_match.group(2)
+            else:
+                continue
             current_file = DiffFile(
                 path=new_path,
                 old_path=old_path if old_path != new_path else None,
@@ -59,10 +87,10 @@ def parse_unified_diff(raw_diff: str) -> list[DiffFile]:
             continue
         if line.startswith("rename from "):
             current_file.status = "renamed"
-            current_file.old_path = line.removeprefix("rename from ").strip()
+            current_file.old_path = _unquote_git_path(line.removeprefix("rename from "))
             continue
         if line.startswith("rename to "):
-            current_file.path = line.removeprefix("rename to ").strip()
+            current_file.path = _unquote_git_path(line.removeprefix("rename to "))
             current_file.language = detect_language(current_file.path)
             continue
         if line.startswith("Binary files ") or line.startswith("GIT binary patch"):
@@ -129,13 +157,15 @@ class GitRepository:
     def _run_git(self, args: list[str]) -> str:
         if self.git_bin is None:
             raise GitError("Git executable was not found on system PATH.")
-        # Disable repository pager, external diff drivers, textconv filters, and fsmonitor hooks.
+        # Disable repository pager, external diff drivers, textconv filters, quotepath, and fsmonitor hooks.
         cmd = [
             self.git_bin,
             "-c",
             "core.pager=cat",
             "-c",
             "core.fsmonitor=false",
+            "-c",
+            "core.quotepath=false",
             "-c",
             "diff.external=",
             *args,
@@ -171,6 +201,33 @@ class GitRepository:
                 items.append(rel.replace("\\", "/"))
         return sorted(items)
 
+    def read_file_at_ref(
+        self,
+        ref: str,
+        rel_path: str,
+        *,
+        max_bytes: int = 524_288,
+    ) -> tuple[str | None, str | None]:
+        """Read a file snapshot from a Git commit/branch ref (or index when ref=='') safely."""
+        norm = rel_path.replace("\\", "/").lstrip("./")
+        if not norm or norm.startswith("/") or ".." in Path(norm).parts or "\x00" in norm:
+            return None, "invalid_snapshot_path"
+        if ref == "":
+            spec = f":{norm}"
+        else:
+            validated = _validate_ref(ref)
+            spec = f"{validated}:{norm}"
+        try:
+            content = self._run_git(["show", spec])
+        except GitError as exc:
+            return None, f"git_show_error: {exc}"
+        encoded = content.encode("utf-8", errors="replace")
+        if len(encoded) > max_bytes:
+            return None, f"exceeds_max_file_bytes ({len(encoded)} > {max_bytes})"
+        if is_binary_bytes(encoded):
+            return None, "binary_file"
+        return content, None
+
     def get_changeset(
         self,
         *,
@@ -192,19 +249,40 @@ class GitRepository:
         resolved_base = _validate_ref(base_ref) if base_ref else None
         resolved_head = _validate_ref(head_ref) if head_ref else None
 
+        snapshot_ref: str | None = None
+        effective_base: str
+        effective_head: str
+
         if staged_only:
             diff_args.append("--cached")
+            effective_base = "HEAD"
+            effective_head = "INDEX"
+            snapshot_ref = ""
         elif resolved_base and resolved_head:
             diff_args.append(f"{resolved_base}...{resolved_head}")
+            effective_base = resolved_base
+            effective_head = resolved_head
+            snapshot_ref = resolved_head
         elif resolved_base:
             diff_args.append(f"{resolved_base}...HEAD")
+            effective_base = resolved_base
+            effective_head = self.get_current_ref() or "HEAD"
+            snapshot_ref = "HEAD"
+        elif resolved_head:
+            diff_args.append(f"HEAD...{resolved_head}")
+            effective_base = self.get_current_ref() or "HEAD"
+            effective_head = resolved_head
+            snapshot_ref = resolved_head
         else:
             # Working tree vs HEAD when HEAD exists; fallback to unstaged diff on unborn branch.
             try:
                 self._run_git(["rev-parse", "--verify", "HEAD"])
                 diff_args.append("HEAD")
+                effective_base = "HEAD"
             except GitError:
-                pass
+                effective_base = "EMPTY"
+            effective_head = "WORKTREE"
+            snapshot_ref = None
 
         diff_args.append("--")
         if self.target_path.is_file() and is_within_root(self.target_path, self.root):
@@ -214,13 +292,14 @@ class GitRepository:
         files = parse_unified_diff(raw_diff)
         untracked = (
             self.get_untracked_files()
-            if (include_untracked and not staged_only and not resolved_base)
+            if (include_untracked and not staged_only and not resolved_base and not resolved_head)
             else []
         )
 
         return ChangeSet(
-            base_ref=resolved_base or ("HEAD" if not staged_only else "INDEX"),
-            head_ref=resolved_head or self.get_current_ref() or "WORKTREE",
+            base_ref=effective_base,
+            head_ref=effective_head,
+            snapshot_ref=snapshot_ref,
             raw_diff=raw_diff,
             files=files,
             untracked_files=untracked,

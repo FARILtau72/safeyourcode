@@ -61,14 +61,19 @@ def _prepare_engine(
     provider: str | None,
     model: str | None,
     allow_repo_config: bool,
+    trust_repo_config: bool,
 ) -> CodeSentinelEngine:
     resolved_target = target.resolve()
     if not resolved_target.exists():
         typer.echo(f"Error: Target path does not exist: {target}", err=True)
         raise typer.Exit(code=2)
 
-    base_engine = CodeSentinelEngine(resolved_target, config_path=config_path)
-    cfg = base_engine.config.model_copy(deep=True)
+    engine = CodeSentinelEngine(
+        resolved_target,
+        config_path=config_path,
+        trust_repo_config=trust_repo_config,
+    )
+    cfg = engine.config
     if ai is True:
         cfg.ai.enabled = True
         if cfg.ai.provider == "none":
@@ -84,6 +89,8 @@ def _prepare_engine(
             )
             raise typer.Exit(code=2)
         cfg.ai.provider = normalized_provider  # type: ignore[assignment]
+        if normalized_provider == "anthropic" and cfg.ai.api_key_env == "CODESENTINEL_API_KEY":
+            cfg.ai.api_key_env = "ANTHROPIC_API_KEY"
         if normalized_provider != "none" and ai is not False:
             cfg.ai.enabled = True
     if model is not None:
@@ -91,7 +98,7 @@ def _prepare_engine(
     if allow_repo_config:
         cfg.analyzers.allow_repo_config = True
 
-    return CodeSentinelEngine(resolved_target, config_override=cfg)
+    return engine
 
 
 def _emit_report(
@@ -146,6 +153,8 @@ def _execute_command(
     model: str | None = None,
     fail_on: Severity | None = None,
     allow_repo_config: bool = False,
+    trust_repo_config: bool = False,
+    ack_ai_disclosure: bool = False,
 ) -> None:
     try:
         engine = _prepare_engine(
@@ -155,6 +164,7 @@ def _execute_command(
             provider=provider,
             model=model,
             allow_repo_config=allow_repo_config,
+            trust_repo_config=trust_repo_config,
         )
         effective_format: OutputFormat = output_format or engine.config.report.format
         effective_fail_on = fail_on if fail_on is not None else engine.config.analysis.fail_on
@@ -168,6 +178,7 @@ def _execute_command(
             security_only=security_only,
             include_pr_summary=include_pr_summary,
             include_test_plan=include_test_plan,
+            ack_ai_disclosure=ack_ai_disclosure,
         )
     except (ConfigError, EngineError, GitError) as exc:
         typer.echo(f"Error: {exc}", err=True)
@@ -234,6 +245,20 @@ def review(
             help="Allow loading repo ESLint/TS/Ruff configs (off by default for safety).",
         ),
     ] = False,
+    trust_repo_config: Annotated[
+        bool,
+        typer.Option(
+            "--trust-repo-config",
+            help="Trust sensitive keys (ai, allow_repo_config, custom_rule_dirs) in auto-loaded repo .codesentinel.yaml.",
+        ),
+    ] = False,
+    ack_ai_disclosure: Annotated[
+        bool,
+        typer.Option(
+            "--ack-ai-disclosure",
+            help="Acknowledge external AI data-flow disclosure when require_disclosure_ack is enabled.",
+        ),
+    ] = False,
 ) -> None:
     """Review Git changes (working tree, staged, or ref range) in read-only mode."""
     _execute_command(
@@ -252,6 +277,8 @@ def review(
         model=model,
         fail_on=fail_on,
         allow_repo_config=allow_repo_config,
+        trust_repo_config=trust_repo_config,
+        ack_ai_disclosure=ack_ai_disclosure,
     )
 
 
@@ -290,6 +317,20 @@ def scan(
     allow_repo_config: Annotated[
         bool, typer.Option("--allow-repo-config", help="Allow loading repo ESLint/TS/Ruff configs.")
     ] = False,
+    trust_repo_config: Annotated[
+        bool,
+        typer.Option(
+            "--trust-repo-config",
+            help="Trust sensitive keys in auto-loaded repo .codesentinel.yaml.",
+        ),
+    ] = False,
+    ack_ai_disclosure: Annotated[
+        bool,
+        typer.Option(
+            "--ack-ai-disclosure",
+            help="Acknowledge external AI data-flow disclosure when require_disclosure_ack is enabled.",
+        ),
+    ] = False,
 ) -> None:
     """Scan all scoped Python, JavaScript, and TypeScript files statically."""
     _execute_command(
@@ -306,6 +347,8 @@ def scan(
         model=model,
         fail_on=fail_on,
         allow_repo_config=allow_repo_config,
+        trust_repo_config=trust_repo_config,
+        ack_ai_disclosure=ack_ai_disclosure,
     )
 
 
@@ -320,6 +363,9 @@ def security(
     ] = False,
     base: Annotated[
         str | None, typer.Option("--base", help="Base Git ref (when using --diff).")
+    ] = None,
+    head: Annotated[
+        str | None, typer.Option("--head", help="Head Git ref (when using --diff).")
     ] = None,
     output_format: Annotated[
         OutputFormat | None, typer.Option("--format", "-f", help="Output format: markdown or json.")
@@ -337,6 +383,13 @@ def security(
     allow_repo_config: Annotated[
         bool, typer.Option("--allow-repo-config", help="Allow loading repo ESLint/TS/Ruff configs.")
     ] = False,
+    trust_repo_config: Annotated[
+        bool,
+        typer.Option(
+            "--trust-repo-config",
+            help="Trust sensitive keys in auto-loaded repo .codesentinel.yaml.",
+        ),
+    ] = False,
 ) -> None:
     """Run focused security checks (secrets, injection, unsafe APIs, weak crypto)."""
     _execute_command(
@@ -344,6 +397,7 @@ def security(
         mode="security",
         use_git_diff=diff,
         base_ref=base,
+        head_ref=head,
         diff_only=diff,
         security_only=True,
         output_format=output_format,
@@ -351,6 +405,7 @@ def security(
         config_path=config,
         fail_on=fail_on,
         allow_repo_config=allow_repo_config,
+        trust_repo_config=trust_repo_config,
     )
 
 
@@ -373,6 +428,13 @@ def explain_pr(
     config: Annotated[
         Path | None, typer.Option("--config", "-c", help="Path to a YAML configuration file.")
     ] = None,
+    trust_repo_config: Annotated[
+        bool,
+        typer.Option(
+            "--trust-repo-config",
+            help="Trust sensitive keys in auto-loaded repo .codesentinel.yaml.",
+        ),
+    ] = False,
 ) -> None:
     """Summarize Git diff changes, affected components, regression risks, and test ideas."""
     _execute_command(
@@ -388,6 +450,7 @@ def explain_pr(
         output_format=output_format,
         output_file=output,
         config_path=config,
+        trust_repo_config=trust_repo_config,
     )
 
 
@@ -401,6 +464,9 @@ def test_plan(
     base: Annotated[
         str | None, typer.Option("--base", help="Base Git ref for diff-based planning.")
     ] = None,
+    head: Annotated[
+        str | None, typer.Option("--head", help="Head Git ref for diff-based planning.")
+    ] = None,
     output_format: Annotated[
         OutputFormat | None, typer.Option("--format", "-f", help="Output format: markdown or json.")
     ] = None,
@@ -410,6 +476,13 @@ def test_plan(
     config: Annotated[
         Path | None, typer.Option("--config", "-c", help="Path to a YAML configuration file.")
     ] = None,
+    trust_repo_config: Annotated[
+        bool,
+        typer.Option(
+            "--trust-repo-config",
+            help="Trust sensitive keys in auto-loaded repo .codesentinel.yaml.",
+        ),
+    ] = False,
 ) -> None:
     """Generate a read-only regression test plan without executing untrusted tests."""
     _execute_command(
@@ -417,11 +490,13 @@ def test_plan(
         mode="test_plan",
         use_git_diff=not full,
         base_ref=base,
+        head_ref=head,
         diff_only=not full,
         include_test_plan=True,
         output_format=output_format,
         output_file=output,
         config_path=config,
+        trust_repo_config=trust_repo_config,
     )
 
 
@@ -437,6 +512,9 @@ def report(
     head: Annotated[
         str | None, typer.Option("--head", help="Head Git ref when running in diff mode.")
     ] = None,
+    staged: Annotated[
+        bool, typer.Option("--staged", help="Analyze staged Git changes when in diff mode.")
+    ] = False,
     output_format: Annotated[
         OutputFormat | None, typer.Option("--format", "-f", help="Output format: markdown or json.")
     ] = None,
@@ -454,12 +532,29 @@ def report(
         str | None,
         typer.Option("--provider", help="AI provider: none, openai_compat, or anthropic."),
     ] = None,
+    model: Annotated[
+        str | None, typer.Option("--model", help="Optional AI model override.")
+    ] = None,
     fail_on: Annotated[
         Severity | None,
         typer.Option("--fail-on", help="Exit 1 if any finding meets or exceeds severity."),
     ] = None,
     allow_repo_config: Annotated[
         bool, typer.Option("--allow-repo-config", help="Allow loading repo ESLint/TS/Ruff configs.")
+    ] = False,
+    trust_repo_config: Annotated[
+        bool,
+        typer.Option(
+            "--trust-repo-config",
+            help="Trust sensitive keys in auto-loaded repo .codesentinel.yaml.",
+        ),
+    ] = False,
+    ack_ai_disclosure: Annotated[
+        bool,
+        typer.Option(
+            "--ack-ai-disclosure",
+            help="Acknowledge external AI data-flow disclosure when require_disclosure_ack is enabled.",
+        ),
     ] = False,
 ) -> None:
     """Generate a consolidated CodeSentinel quality report (summary, findings, test plan, tool status)."""
@@ -469,6 +564,7 @@ def report(
         use_git_diff=not full,
         base_ref=base,
         head_ref=head,
+        staged=staged,
         diff_only=not full,
         include_pr_summary=not full,
         include_test_plan=True,
@@ -477,8 +573,11 @@ def report(
         config_path=config,
         ai=ai,
         provider=provider,
+        model=model,
         fail_on=fail_on,
         allow_repo_config=allow_repo_config,
+        trust_repo_config=trust_repo_config,
+        ack_ai_disclosure=ack_ai_disclosure,
     )
 
 
@@ -505,28 +604,48 @@ def rules(
         Path,
         typer.Argument(help="Repository root (used to include custom_rule_dirs if configured)."),
     ] = Path("."),
+    config: Annotated[
+        Path | None, typer.Option("--config", "-c", help="Path to a YAML configuration file.")
+    ] = None,
+    trust_repo_config: Annotated[
+        bool,
+        typer.Option(
+            "--trust-repo-config",
+            help="Trust custom_rule_dirs in auto-loaded repo .codesentinel.yaml.",
+        ),
+    ] = False,
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit loaded rule catalog as JSON.")
     ] = False,
 ) -> None:
     """List built-in and configured declarative YAML rules."""
     dirs: list[Path] = []
+    warnings: list[str] = []
     bundled = default_rules_dir()
     if bundled:
         dirs.append(bundled)
-    if path.is_dir():
+    else:
+        warnings.append("Bundled YAML rules directory was not found.")
+    search_root = path.resolve() if path.is_dir() else path.resolve().parent
+    if search_root.is_dir():
         try:
-            cfg, _ = load_config(path.resolve())
+            cfg, _, cfg_warnings = load_config(
+                search_root,
+                config,
+                trust_repo_config=trust_repo_config,
+            )
+            warnings.extend(cfg_warnings)
             for custom in cfg.analysis.custom_rule_dirs:
                 cp = Path(custom)
-                dirs.append(cp if cp.is_absolute() else (path.resolve() / cp))
+                dirs.append(cp if cp.is_absolute() else (search_root / cp))
         except ConfigError as exc:
-            typer.echo(
-                f"Warning: could not load repo config ({exc}); showing bundled rules only.",
-                err=True,
-            )
+            msg = f"Could not load repo config ({exc}); showing bundled rules only."
+            warnings.append(msg)
+            if not as_json:
+                typer.echo(f"Warning: {msg}", err=True)
 
-    loaded, warnings = load_rules_from_dirs(dirs)
+    loaded, load_warnings = load_rules_from_dirs(dirs)
+    warnings.extend(load_warnings)
     if as_json:
         data = [r.model_dump(mode="json") for r, _ in loaded]
         typer.echo(json.dumps({"rules": data, "warnings": warnings}, indent=2))

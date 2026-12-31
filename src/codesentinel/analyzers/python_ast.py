@@ -142,9 +142,18 @@ class _PythonASTVisitor(ast.NodeVisitor):
         self._seen_keys: set[tuple[str, int]] = set()
 
     def _collect_async_funcs(self, tree: ast.Module) -> None:
-        for node in ast.walk(tree):
-            if isinstance(node, ast.AsyncFunctionDef):
-                self._async_funcs.add(node.name)
+        # Only collect module-level async functions to avoid colliding with class method names.
+        for stmt in tree.body:
+            if isinstance(stmt, ast.AsyncFunctionDef):
+                self._async_funcs.add(stmt.name)
+
+    def _branch_reassigned_vars(self, stmts: list[ast.stmt], tracked: set[str]) -> set[str]:
+        found: set[str] = set()
+        for stmt in stmts:
+            for var_name in tracked:
+                if _var_reassigned(stmt, var_name):
+                    found.add(var_name)
+        return found
 
     def _add(
         self,
@@ -215,7 +224,6 @@ class _PythonASTVisitor(ast.NodeVisitor):
             if isinstance(stmt, ast.If):
                 var_name, checks_none = _is_none_check(stmt.test)
                 if var_name and not checks_none:
-                    # Inside `if x is not None:`, x is safe in `stmt.body`.
                     pass
                 else:
                     for tracked in list(known_none):
@@ -238,10 +246,34 @@ class _PythonASTVisitor(ast.NodeVisitor):
                     and not _block_always_exits(stmt.body)
                     and not stmt.orelse
                 ):
-                    # `if x is None: log()` without returning leaves `x` potentially None afterward.
                     known_none[var_name] = stmt.lineno
                 if var_name and checks_none and _block_always_exits(stmt.body):
                     known_none.pop(var_name, None)
+                # Clear vars reassigned in branches conservatively to prevent false positives.
+                if known_none:
+                    tracked_set = set(known_none)
+                    in_body = self._branch_reassigned_vars(stmt.body, tracked_set)
+                    in_else = self._branch_reassigned_vars(stmt.orelse, tracked_set)
+                    for cleared in in_body & in_else:
+                        known_none.pop(cleared, None)
+                    # Also clear if reassigned inside a branch whose other branch exits.
+                    if _block_always_exits(stmt.orelse):
+                        for cleared in in_body:
+                            known_none.pop(cleared, None)
+                    if _block_always_exits(stmt.body):
+                        for cleared in in_else:
+                            known_none.pop(cleared, None)
+                continue
+
+            if isinstance(
+                stmt, (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith)
+            ):
+                # Conservatively forget variables reassigned anywhere inside compound control blocks.
+                for sub in ast.walk(stmt):
+                    if isinstance(sub, ast.stmt):
+                        for tracked in list(known_none):
+                            if _var_reassigned(sub, tracked):
+                                known_none.pop(tracked, None)
                 continue
 
             if isinstance(stmt, ast.Assign):
@@ -284,7 +316,7 @@ class _PythonASTVisitor(ast.NodeVisitor):
 
         # 3) Unclosed open() calls assigned inside the block without `with`.
         opened: dict[str, int] = {}
-        closed: set[str] = set()
+        closed_or_transferred: set[str] = set()
         for stmt in stmts:
             if (
                 isinstance(stmt, ast.Assign)
@@ -301,9 +333,11 @@ class _PythonASTVisitor(ast.NodeVisitor):
                     and sub.func.attr == "close"
                     and isinstance(sub.func.value, ast.Name)
                 ):
-                    closed.add(sub.func.value.id)
+                    closed_or_transferred.add(sub.func.value.id)
+                elif isinstance(sub, (ast.Return, ast.Yield)) and isinstance(sub.value, ast.Name):
+                    closed_or_transferred.add(sub.value.id)
         for var_name, line in opened.items():
-            if var_name not in closed:
+            if var_name not in closed_or_transferred:
                 self._add(
                     rule_id="PY-BUG-RESOURCE-LEAK",
                     category=Category.BUG,
@@ -484,8 +518,11 @@ class _PythonASTVisitor(ast.NodeVisitor):
     def visit_Dict(self, node: ast.Dict) -> None:
         seen_keys: dict[Any, int] = {}
         for key in node.keys:
-            if isinstance(key, ast.Constant) and isinstance(key.value, (str, int, float, bool)):
-                ident = (type(key.value), key.value)
+            if isinstance(key, ast.Constant) and isinstance(
+                key.value, (str, bytes, int, float, bool)
+            ):
+                # Python dict keys collide by equality + hash (so 1 == True and 0 == False).
+                ident = key.value
                 if ident in seen_keys:
                     self._add(
                         rule_id="PY-LOGIC-DUP-KEY",

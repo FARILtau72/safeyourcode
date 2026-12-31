@@ -9,6 +9,8 @@ CodeSentinel reads configuration from the first matching file in the repository 
 
 Copy [`codesentinel.example.yaml`](../codesentinel.example.yaml) as a starting point.
 
+> **Security boundary:** When CodeSentinel auto-loads a config file from inside the target repository, privilege-escalating keys (`ai.*`, `analyzers.allow_repo_config`, `analyzers.semgrep_config`, and `analysis.custom_rule_dirs`) are stripped with transparent warnings unless you pass `--trust-repo-config` or supply an explicit `--config <path>`. When `ai.require_disclosure_ack: true` is set, runs require `--ack-ai-disclosure` before sending redacted code to an AI endpoint.
+
 ## Top-Level Sections
 
 ### `analysis`

@@ -75,9 +75,12 @@ class AnthropicProvider(BaseAIProvider):
             },
             method="POST",
         )
+        from codesentinel.providers.base import open_no_redirect
+
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                raw_payload = resp.read().decode("utf-8", errors="replace")
+            raw_payload = open_no_redirect(req, timeout_seconds=self.timeout_seconds).decode(
+                "utf-8", errors="replace"
+            )
         except urllib.error.HTTPError as exc:
             raise ProviderError(f"Anthropic HTTP error {exc.code}: {exc.reason}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:

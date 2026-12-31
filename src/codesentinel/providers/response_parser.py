@@ -67,6 +67,21 @@ def parse_ai_findings(
                 f"Skipped out-of-scope AI finding referencing '{rel_file or '<empty>'}'."
             )
             continue
+        raw_line = item.get("line", 1)
+        if isinstance(raw_line, bool) or not isinstance(raw_line, (int, str)):
+            warnings.append(f"Skipped invalid AI finding entry #{idx + 1}: invalid line value.")
+            continue
+        raw_title = item.get("title")
+        raw_desc = item.get("description")
+        raw_rec = item.get("recommendation")
+        raw_evidence = item.get("evidence", "See referenced line.")
+        if not all(
+            isinstance(v, str) and v.strip() for v in (raw_title, raw_desc, raw_rec)
+        ) or not isinstance(raw_evidence, str):
+            warnings.append(
+                f"Skipped invalid AI finding entry #{idx + 1}: title, description, recommendation, and evidence must be strings."
+            )
+            continue
         try:
             finding = Finding(
                 id="CS-AI-TMP",
@@ -74,15 +89,17 @@ def parse_ai_findings(
                 severity=Severity(str(item.get("severity", "low")).lower()),
                 confidence=Confidence(str(item.get("confidence", "low")).lower()),
                 certainty=Certainty(str(item.get("certainty", "potential")).lower()),
-                title=redact_secrets(str(item.get("title", "")))[:200],
-                description=redact_secrets(str(item.get("description", "")))[:2000],
+                title=redact_secrets(raw_title)[:200],
+                description=redact_secrets(raw_desc)[:2000],
                 file=rel_file,
-                line=int(item.get("line", 1)),
-                evidence=redact_secrets(str(item.get("evidence", "See referenced line.")))[:2000],
-                recommendation=redact_secrets(str(item.get("recommendation", "")))[:2000],
+                line=int(raw_line),
+                evidence=redact_secrets(raw_evidence)[:2000],
+                recommendation=redact_secrets(raw_rec)[:2000],
                 source=source_name,
                 rule_id="AI-REVIEW",
-                references=[str(r) for r in item.get("references", []) if isinstance(r, str)][:10],
+                references=[
+                    redact_secrets(r) for r in item.get("references", []) if isinstance(r, str)
+                ][:10],
             )
             findings.append(finding)
         except (ValidationError, ValueError, TypeError) as exc:

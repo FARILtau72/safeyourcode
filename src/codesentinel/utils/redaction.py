@@ -113,7 +113,9 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         title="Embedded private key block",
         severity=Severity.CRITICAL,
         confidence=Confidence.HIGH,
-        regex=re.compile(r"(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----)"),
+        regex=re.compile(
+            r"(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----)"
+        ),
         group=1,
     ),
     SecretPattern(
@@ -130,7 +132,7 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         severity=Severity.HIGH,
         confidence=Confidence.HIGH,
         regex=re.compile(
-            r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|https?)://[^/\s:@]{1,64}:([^@\s/]{4,128})@"
+            r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqp|https?)://[^/\s:@]{1,64}:([^@\s/]{4,128})@"
         ),
         group=1,
     ),
@@ -147,7 +149,7 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
 )
 
 _PRIVATE_KEY_BLOCK_RE = re.compile(
-    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----.*?(?:-----END (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----|\Z)",
+    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----.*?(?:-----END (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----|\Z)",
     re.DOTALL,
 )
 
@@ -207,38 +209,42 @@ def scan_for_secrets(content: str, *, line_filter: set[int] | None = None) -> li
         stripped = raw_line.strip()
         if not stripped:
             continue
-        # Skip pure reference comments documenting redaction patterns.
+        # Redact the full line BEFORE truncating so secrets straddling char 240 cannot leak prefixes.
+        redacted_line = redact_secrets(stripped)[:240]
+        matched_high_vendor = False
         for pattern in SECRET_PATTERNS:
-            found = pattern.regex.search(raw_line)
-            if not found:
-                continue
-            secret = found.group(pattern.group)
-            if pattern.rule_id in {"CS-SEC-GENERIC-ASSIGN", "CS-SEC-URL-CREDS"} and _is_placeholder(
-                secret
-            ):
-                continue
-            # Also avoid flagging generic test placeholder values like "secret_value" in comments.
-            if pattern.rule_id == "CS-SEC-GENERIC-ASSIGN" and stripped.startswith(
-                ("#", "//", "/*")
-            ):
-                continue
-            key = (line_no, pattern.rule_id)
-            if key in seen:
-                continue
-            seen.add(key)
-            matches.append(
-                SecretMatch(
-                    rule_id=pattern.rule_id,
-                    title=pattern.title,
-                    severity=pattern.severity,
-                    confidence=pattern.confidence,
-                    line=line_no,
-                    redacted_evidence=redact_secrets(stripped[:240]),
-                    recommendation=pattern.recommendation,
+            for found in pattern.regex.finditer(raw_line):
+                secret = found.group(pattern.group)
+                if pattern.rule_id in {
+                    "CS-SEC-GENERIC-ASSIGN",
+                    "CS-SEC-URL-CREDS",
+                } and _is_placeholder(secret):
+                    continue
+                # Avoid flagging generic placeholder comments unless a real non-comment credential is present.
+                if pattern.rule_id == "CS-SEC-GENERIC-ASSIGN" and stripped.startswith(
+                    ("#", "//", "/*")
+                ):
+                    continue
+                key = (line_no, pattern.rule_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                matches.append(
+                    SecretMatch(
+                        rule_id=pattern.rule_id,
+                        title=pattern.title,
+                        severity=pattern.severity,
+                        confidence=pattern.confidence,
+                        line=line_no,
+                        redacted_evidence=redacted_line,
+                        recommendation=pattern.recommendation,
+                    )
                 )
-            )
-            # If a high-confidence vendor token matched on the same line, skip generic assign noise.
-            if pattern.confidence == Confidence.HIGH and pattern.rule_id != "CS-SEC-URL-CREDS":
+                # If a high-confidence vendor token matched on the same line, skip generic assign noise.
+                if pattern.confidence == Confidence.HIGH and pattern.rule_id != "CS-SEC-URL-CREDS":
+                    matched_high_vendor = True
+                    break
+            if matched_high_vendor:
                 break
 
     return matches

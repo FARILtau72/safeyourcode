@@ -28,6 +28,10 @@ _SAFE_ENV_KEYS = frozenset(
         "VIRTUAL_ENV",
         "SYSTEMROOT",  # Windows compatibility
         "WINDIR",
+        "PATHEXT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "USERPROFILE",
     }
 )
 

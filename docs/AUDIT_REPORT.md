@@ -2,9 +2,10 @@
 
 - **Audited commit:** `a3d61ac` (`main`)
 - **Audit date:** 2026-12-31
+- **Remediation status:** **All 26 findings (`AUD-001`–`AUD-026`) resolved** in the follow-up fix commit with regression tests in `tests/test_audit_regressions.py` (49/49 pytest passing, isolated wheel loads 14/14 rules & bundles 6/6 skills, Ruff clean).
 - **Scope:** All source modules (`src/codesentinel/`), declarative rules (`rules/`), portable skills (`skills/*/SKILL.md`), packaging (`pyproject.toml`), documentation (`README.md`, `docs/`), and CI run `#52951651572`
 - **Method:** Manual code & security review, automated CLI/flag/frontmatter/regex checks, wheel packaging test in an isolated virtual environment, and 22 empirical reproduction probes against commit `a3d61ac`
-- **Repository state during audit:** Read-only (no source files were modified; this report documents the exact state of commit `a3d61ac`)
+- **Repository state during audit:** Read-only (this report preserves the original audit findings against commit `a3d61ac`; fixes landed immediately afterward in `main`).
 
 ---
 

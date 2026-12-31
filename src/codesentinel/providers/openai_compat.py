@@ -75,31 +75,43 @@ class OpenAICompatibleProvider(BaseAIProvider):
             raise ProviderError(f"Missing API key environment variable: {self.api_key_env}")
 
         user_prompt, prompt_warnings = build_user_prompt(request)
-        body = json.dumps(
-            {
-                "model": self.model,
-                "temperature": 0.0,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "response_format": {"type": "json_object"},
-            }
-        ).encode("utf-8")
+        payload_dict = {
+            "model": self.model,
+            "temperature": 0.0,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            "response_format": {"type": "json_object"},
+        }
 
         headers = {"Content-Type": "application/json", "User-Agent": "CodeSentinel/0.1.0"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        req = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=body,
-            headers=headers,
-            method="POST",
-        )
+        from codesentinel.providers.base import open_no_redirect
+
+        def _send(body_obj: dict) -> str:
+            req = urllib.request.Request(
+                f"{self.base_url}/chat/completions",
+                data=json.dumps(body_obj).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            return open_no_redirect(req, timeout_seconds=self.timeout_seconds).decode(
+                "utf-8", errors="replace"
+            )
+
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                raw_payload = resp.read().decode("utf-8", errors="replace")
+            try:
+                raw_payload = _send(payload_dict)
+            except urllib.error.HTTPError as exc:
+                # Some OpenAI-compatible gateways/models reject response_format: json_object with 400.
+                if exc.code == 400:
+                    payload_dict.pop("response_format", None)
+                    raw_payload = _send(payload_dict)
+                else:
+                    raise
         except urllib.error.HTTPError as exc:
             raise ProviderError(f"AI provider HTTP error {exc.code}: {exc.reason}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:

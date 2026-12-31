@@ -59,12 +59,14 @@ def matches_exclude(rel_posix: str, patterns: Iterable[str]) -> bool:
         norm = pattern.replace("\\", "/").lstrip("./")
         if fnmatch.fnmatch(rel_posix, norm):
             return True
-        # Handle directory prefix globs like "dist/**" or ".venv/**".
+        # Handle directory prefix globs like "dist/**" or "**/dist/**".
         if norm.endswith("/**"):
             prefix = norm[:-3]
-            if rel_posix == prefix or rel_posix.startswith(prefix + "/"):
-                return True
-            if prefix in parts:
+            if prefix.startswith("**/"):
+                inner = prefix[3:]
+                if inner in parts:
+                    return True
+            elif rel_posix == prefix or rel_posix.startswith(prefix + "/"):
                 return True
         if "/" not in norm and fnmatch.fnmatch(parts[-1], norm):
             return True
